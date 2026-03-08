@@ -4,16 +4,18 @@
 #include "console.h"
 // #include "log.h"
 
+#include "../../ggml/src/ggml-impl.h"
 #include "server-context.h"
 #include "server-task.h"
 
+#include <signal.h>
+
+#include <algorithm>
 #include <array>
 #include <atomic>
-#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <thread>
-#include <signal.h>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -51,6 +53,33 @@ static void signal_handler(int) {
 }
 #endif
 
+struct safe_thread {
+    std::thread wrapped;
+    std::atomic<bool> finished{false};
+
+    explicit safe_thread(std::thread&& wrapped) : wrapped(std::move(wrapped)) {}
+    safe_thread(safe_thread&&) = default;
+    safe_thread& operator=(safe_thread&&) = default;
+    safe_thread(const safe_thread&) = delete;
+    safe_thread& operator=(const safe_thread&) = delete;
+
+    ~safe_thread() {
+        do_join();
+    }
+
+    void do_join() {
+        if (wrapped.joinable()) {
+            wrapped.join();
+        }
+        finished.store(true);
+    }
+
+    void wait() {
+        if (finished.load()) return;
+        do_join();
+    }
+};
+
 struct cli_context {
     server_context ctx_server;
     json messages = json::array();
@@ -75,7 +104,7 @@ struct cli_context {
         verbose_prompt = params.verbose_prompt;
     }
 
-    std::string generate_completion(result_timings & out_timings) {
+    server_response_reader start_generation(bool show_prompt) {
         server_response_reader rd = ctx_server.get_response_reader();
         auto chat_params = format_chat();
         {
@@ -98,11 +127,16 @@ struct cli_context {
             rd.post_task({std::move(task)});
         }
 
-        if (verbose_prompt) {
+        if (show_prompt) {
             console::set_display(DISPLAY_TYPE_PROMPT);
             console::log("%s\n\n", chat_params.prompt.c_str());
             console::set_display(DISPLAY_TYPE_RESET);
         }
+        return rd;
+    }
+
+    std::string generate_completion(result_timings & out_timings) {
+        server_response_reader rd = start_generation(verbose_prompt);
 
         // wait for first result
         console::spinner::start();
@@ -416,6 +450,25 @@ int main(int argc, char ** argv) {
     }
     console::log("\n");
 
+    safe_thread warmup{std::thread{[&params, &ctx_cli]() {
+        if (!params.warmup) return;
+
+        ctx_cli.messages.push_back(json::object({{"role", "user"}, {"content", "answer with an empty string"}}));
+
+        std::atomic_bool got_output{false};
+        auto stop_internal = [&got_output]() {
+            return got_output.load()|| should_stop();
+        };
+
+        auto rd = ctx_cli.start_generation(false);
+
+        ctx_cli.messages.erase(ctx_cli.messages.size() - 1);
+
+        // force one generation cycle
+        (void) rd.next(stop_internal);
+        got_output.store(true);
+    }}};
+
     // interactive loop
     std::string cur_msg;
     while (true) {
@@ -432,6 +485,7 @@ int main(int argc, char ** argv) {
         } else {
             // process input prompt from args
             for (auto & fname : params.image) {
+                warmup.wait();
                 std::string marker = ctx_cli.load_input_file(fname, true);
                 if (marker.empty()) {
                     console::error("file does not exist or cannot be opened: '%s'\n", fname.c_str());
@@ -467,6 +521,8 @@ int main(int argc, char ** argv) {
         }
 
         bool add_user_msg = true;
+
+        warmup.wait();
 
         // process commands
         if (string_starts_with(buffer, "/exit")) {
