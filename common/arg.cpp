@@ -3681,6 +3681,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.tensor_filter.push_back(value);
         }
     ).set_examples({LLAMA_EXAMPLE_DEBUG}));
+    add_opt(common_arg(
+        {"--pcm-raw"},
+        {"--no-pcm-raw"},
+        string_format("whether to output raw PCM (i.e., no WAV header) (default: %s)", params.raw_pcm_output ? "enabled" : "disabled"),
+        [](common_params & params, bool value) {
+            params.raw_pcm_output = value;
+        }
+    ).set_examples({LLAMA_EXAMPLE_TTS}));
 
     // presets
     add_opt(common_arg(

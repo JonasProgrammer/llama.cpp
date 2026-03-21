@@ -90,7 +90,7 @@ struct wav_header {
     uint32_t data_size;
 };
 
-static bool save_wav16(const std::string & fname, const std::vector<float> & data, int sample_rate) {
+static bool save_wav16(const std::string & fname, const std::vector<float> & data, int sample_rate, bool write_header) {
     std::ofstream file(fname, std::ios::binary);
     if (!file) {
         LOG_ERR("%s: Failed to open file '%s' for writing.\n", __func__, fname.c_str());
@@ -104,7 +104,9 @@ static bool save_wav16(const std::string & fname, const std::vector<float> & dat
     header.data_size = data.size() * (header.bits_per_sample / 8);
     header.chunk_size = 36 + header.data_size;
 
-    file.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    if (write_header) {
+        file.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    }
 
     for (const auto & sample : data) {
         int16_t pcm_sample = static_cast<int16_t>(std::clamp(sample * 32767.0, -32768.0, 32767.0));
@@ -1084,7 +1086,7 @@ lovely<|t_0.56|><|code_start|><|634|><|596|><|1766|><|1556|><|1306|><|1285|><|14
 
     int retval = 0;
 
-    if (save_wav16(params.out_file, audio, n_sr)) {
+    if (save_wav16(params.out_file, audio, n_sr, !params.raw_pcm_output)) {
         LOG_INF("%s: audio written to file '%s'\n", __func__, params.out_file.c_str());
     } else {
         retval = ENOENT;
